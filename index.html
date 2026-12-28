@@ -1,0 +1,2109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="Single-file HTTPS interval running timer with drag-race audio cues, Spotify-friendly Web Audio mixing, GPS distance announcements, and a pace variometer." />
+  <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#141618" media="(prefers-color-scheme: dark)" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Interval Run Timer</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2316181a'/%3E%3Ccircle cx='32' cy='35' r='19' fill='none' stroke='%23f7f6f2' stroke-width='4'/%3E%3Crect x='25' y='8' width='14' height='5' rx='2' fill='%23f7f6f2'/%3E%3Cline x1='32' y1='35' x2='32' y2='22' stroke='%2322c55e' stroke-width='4' stroke-linecap='round'/%3E%3Cline x1='32' y1='35' x2='41' y2='39' stroke='%23f59e0b' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f7f6f2;
+      --surface: #ffffff;
+      --ink: #16181a;
+      --muted: #5a5e63;
+      --rule: #d4d2cb;
+      --input-bg: #fcfbf8;
+      --btn-bg: #eceae3;
+      --btn-hover: #e1dfd6;
+      --primary-bg: #16181a;
+      --primary-ink: #f7f6f2;
+      --phase-idle: #5a5e63;
+      --phase-countdown: #b45309;
+      --phase-warmup: #b45309;
+      --phase-interval: #15803d;
+      --phase-rest: #1d4ed8;
+      --phase-cooldown: #0f766e;
+      --phase-done: #15803d;
+      --warn: #b45309;
+      --bad: #b91c1c;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141618;
+        --surface: #1c1f22;
+        --ink: #f1f2f0;
+        --muted: #9aa0a6;
+        --rule: #2f3439;
+        --input-bg: #111315;
+        --btn-bg: #262a2e;
+        --btn-hover: #32373c;
+        --primary-bg: #f1f2f0;
+        --primary-ink: #141618;
+        --phase-idle: #9aa0a6;
+        --phase-countdown: #f59e0b;
+        --phase-warmup: #f59e0b;
+        --phase-interval: #22c55e;
+        --phase-rest: #60a5fa;
+        --phase-cooldown: #2dd4bf;
+        --phase-done: #22c55e;
+        --warn: #f59e0b;
+        --bad: #f87171;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-family: helvetica, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      padding: max(1rem, env(safe-area-inset-top)) 1rem max(2.5rem, env(safe-area-inset-bottom));
+      line-height: 1.45;
+    }
+
+    main {
+      max-width: 560px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 2px solid var(--ink);
+      margin-bottom: 1rem;
+    }
+
+    h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+
+    .total-summary {
+      font-size: 0.875rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Live Timer Display */
+    .timer-panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      padding: 1.125rem 1rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .timer-panel[data-phase="warmup"] { border-top: 6px solid var(--phase-warmup); }
+    .timer-panel[data-phase="countdown"] { border-top: 6px solid var(--phase-countdown); }
+    .timer-panel[data-phase="interval"] { border-top: 6px solid var(--phase-interval); }
+    .timer-panel[data-phase="rest"] { border-top: 6px solid var(--phase-rest); }
+    .timer-panel[data-phase="cooldown"] { border-top: 6px solid var(--phase-cooldown); }
+    .timer-panel[data-phase="done"] { border-top: 6px solid var(--phase-done); }
+    .timer-panel[data-phase="idle"] { border-top: 6px solid var(--rule); }
+
+    .phase-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      font-size: 0.9rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .phase-label {
+      color: var(--phase-idle);
+    }
+
+    .timer-panel[data-phase="warmup"] .phase-label { color: var(--phase-warmup); }
+    .timer-panel[data-phase="countdown"] .phase-label { color: var(--phase-countdown); }
+    .timer-panel[data-phase="interval"] .phase-label { color: var(--phase-interval); }
+    .timer-panel[data-phase="rest"] .phase-label { color: var(--phase-rest); }
+    .timer-panel[data-phase="cooldown"] .phase-label { color: var(--phase-cooldown); }
+    .timer-panel[data-phase="done"] .phase-label { color: var(--phase-done); }
+
+    .rep-label {
+      color: var(--muted);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.03em;
+    }
+
+    .clock {
+      font-size: clamp(3.25rem, 16vw, 5.25rem);
+      font-weight: 700;
+      line-height: 1.05;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      text-align: center;
+      margin: 0.35rem 0 0.5rem;
+    }
+
+    .next-line {
+      text-align: center;
+      font-size: 0.875rem;
+      color: var(--muted);
+      margin-bottom: 0.75rem;
+      font-variant-numeric: tabular-nums;
+      min-height: 1.3em;
+    }
+
+    progress {
+      display: block;
+      width: 100%;
+      height: 10px;
+      margin: 0 0 0.35rem;
+      accent-color: var(--phase-interval);
+    }
+
+    .timer-panel[data-phase="warmup"] progress,
+    .timer-panel[data-phase="countdown"] progress { accent-color: var(--phase-warmup); }
+    .timer-panel[data-phase="rest"] progress { accent-color: var(--phase-rest); }
+    .timer-panel[data-phase="cooldown"] progress { accent-color: var(--phase-cooldown); }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 0.9rem;
+    }
+
+    .transport {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr 1fr;
+      gap: 0.5rem;
+    }
+
+    button {
+      font: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      min-height: 48px;
+      padding: 0.5rem 0.75rem;
+      color: var(--ink);
+      background: var(--btn-bg);
+      border: 1px solid var(--rule);
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--btn-hover);
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--primary-bg);
+      color: var(--primary-ink);
+      border-color: var(--primary-bg);
+    }
+
+    button.primary:hover:not(:disabled) {
+      opacity: 0.9;
+      background: var(--primary-bg);
+    }
+
+    button.compact {
+      min-height: 38px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      padding: 0.35rem 0.65rem;
+    }
+
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem 1rem;
+      margin-top: 0.75rem;
+      padding-top: 0.65rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-strip strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Live Telemetry Strip (shown when GPS/variometer active) */
+    .telemetry {
+      margin-top: 0.75rem;
+      padding-top: 0.65rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .telemetry[hidden] {
+      display: none;
+    }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .metric-label {
+      display: block;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .metric-val {
+      font-size: 1rem;
+      font-weight: 700;
+    }
+
+    .vario-bar-wrap {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .vario-track {
+      position: relative;
+      height: 10px;
+      background: var(--bg);
+      border: 1px solid var(--rule);
+    }
+
+    .vario-center {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      margin-left: -1px;
+      background: var(--muted);
+    }
+
+    .vario-fill {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 0%;
+      background: var(--phase-interval);
+    }
+
+    /* Standard HTML Fieldsets */
+    fieldset {
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      padding: 0.85rem 1rem 1rem;
+      margin: 0 0 1rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    legend {
+      font-size: 0.8rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      padding: 0 0.35rem;
+    }
+
+    .form-grid {
+      display: grid;
+      gap: 0.65rem;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .field-row label {
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+
+    .time-pair {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    input[type="number"],
+    select {
+      font: inherit;
+      font-size: 0.95rem;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+      background: var(--input-bg);
+      border: 1px solid var(--rule);
+      padding: 0.35rem 0.45rem;
+      min-height: 38px;
+    }
+
+    input[type="number"] {
+      width: 3.9rem;
+      text-align: right;
+    }
+
+    input[type="number"].reps-input {
+      width: 4.5rem;
+    }
+
+    select {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--ink);
+    }
+
+    input[type="checkbox"] {
+      width: 1.1rem;
+      height: 1.1rem;
+      accent-color: var(--ink);
+      flex-shrink: 0;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      font-size: 0.92rem;
+    }
+
+    .check-row label {
+      cursor: pointer;
+    }
+
+    .hint {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 0.15rem;
+    }
+
+    .range-row {
+      display: grid;
+      gap: 0.25rem;
+    }
+
+    .range-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.15rem 0.5rem;
+      font-size: 0.88rem;
+    }
+
+    .range-header output {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+
+    .divider {
+      border: 0;
+      border-top: 1px solid var(--rule);
+      margin: 0.75rem 0;
+    }
+
+    .sim-box {
+      background: var(--bg);
+      border: 1px solid var(--rule);
+      padding: 0.65rem 0.75rem;
+      margin-top: 0.5rem;
+    }
+
+    /* Splits Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 0.4rem 0.35rem;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    th {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    td.num, th.num {
+      text-align: right;
+    }
+
+    details {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      padding: 0.65rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    summary {
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    details ul {
+      margin: 0.5rem 0 0;
+      padding-left: 1.2rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    details li {
+      margin-bottom: 0.35rem;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.85em;
+    }
+
+    .error-msg {
+      color: var(--bad);
+      font-size: 0.82rem;
+      margin-top: 0.35rem;
+    }
+
+    @media (max-width: 480px) {
+      .field-row-select {
+        grid-template-columns: 1fr;
+        gap: 0.3rem;
+      }
+      .field-row-select select {
+        width: 100%;
+      }
+    }
+
+    @media (max-width: 420px) {
+      .transport {
+        grid-template-columns: 1fr 1fr;
+      }
+      .transport .primary {
+        grid-column: 1 / -1;
+      }
+      .telemetry-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Interval Run Timer</h1>
+      <div class="total-summary" id="totalSummary">Total 29:00</div>
+    </header>
+
+    <!-- Live Stopwatch & Transport -->
+    <section class="timer-panel" id="timerPanel" data-phase="idle" aria-label="Workout timer">
+      <div class="phase-row">
+        <span class="phase-label" id="phaseLabel">Ready</span>
+        <span class="rep-label" id="repLabel">0 / 10</span>
+      </div>
+      <div class="clock" id="clockDisplay" role="timer" aria-live="off">05:00</div>
+      <div class="next-line" id="nextLine">Warm up 5:00 &middot; 10 &times; (1:00 run / 1:00 rest) &middot; Cool down 5:00</div>
+
+      <progress id="phaseProgress" max="1" value="0">0%</progress>
+      <div class="progress-meta">
+        <span id="elapsedTotal">Elapsed 0:00</span>
+        <span id="remainingTotal">Left 29:00</span>
+      </div>
+
+      <div class="transport">
+        <button type="button" id="startPauseBtn" class="primary">Start</button>
+        <button type="button" id="skipBtn" disabled>Skip</button>
+        <button type="button" id="resetBtn" disabled>Reset</button>
+      </div>
+
+      <div class="status-strip" id="statusStrip">
+        <span>Audio: <strong id="audioStatus">Tap Start or Test</strong></span>
+        <span>Wake Lock: <strong id="wakeStatus">Off</strong></span>
+        <span>GPS: <strong id="gpsStatus">Off</strong></span>
+      </div>
+
+      <div class="telemetry" id="telemetryBox" hidden>
+        <div class="telemetry-grid">
+          <div>
+            <span class="metric-label">Interval Dist</span>
+            <span class="metric-val" id="distValue">0 m</span>
+          </div>
+          <div>
+            <span class="metric-label">Pace / Speed</span>
+            <span class="metric-val" id="speedValue">--</span>
+          </div>
+          <div>
+            <span class="metric-label">Accel (m/s&sup2;)</span>
+            <span class="metric-val" id="accelValue">0.00</span>
+          </div>
+        </div>
+        <div class="vario-bar-wrap">
+          <span>Decel</span>
+          <div class="vario-track" aria-hidden="true">
+            <div class="vario-center"></div>
+            <div class="vario-fill" id="varioFill"></div>
+          </div>
+          <span>Accel</span>
+        </div>
+        <div class="error-msg" id="sensorError" hidden></div>
+      </div>
+    </section>
+
+    <!-- MVP Workout Controls -->
+    <form id="configForm" autocomplete="off">
+      <fieldset id="workoutFieldset">
+        <legend>Workout Plan</legend>
+        <div class="form-grid">
+
+          <div class="field-row">
+            <label for="warmupMin">Warm up</label>
+            <span class="time-pair">
+              <select id="warmupMin">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <span>m</span>
+              <select id="warmupSec">
+                <option value="0" selected>0</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="25">25</option>
+                <option value="30">30</option>
+                <option value="35">35</option>
+                <option value="40">40</option>
+                <option value="45">45</option>
+                <option value="50">50</option>
+                <option value="55">55</option>
+              </select>
+              <span>s</span>
+            </span>
+          </div>
+
+          <div class="field-row">
+            <label for="intervalMin">Time in interval</label>
+            <span class="time-pair">
+              <select id="intervalMin">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <span>m</span>
+              <select id="intervalSec">
+                <option value="0" selected>0</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="25">25</option>
+                <option value="30">30</option>
+                <option value="35">35</option>
+                <option value="40">40</option>
+                <option value="45">45</option>
+                <option value="50">50</option>
+                <option value="55">55</option>
+              </select>
+              <span>s</span>
+            </span>
+          </div>
+
+          <div class="field-row">
+            <label for="restMin">Between intervals</label>
+            <span class="time-pair">
+              <select id="restMin">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <span>m</span>
+              <select id="restSec">
+                <option value="0" selected>0</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="25">25</option>
+                <option value="30">30</option>
+                <option value="35">35</option>
+                <option value="40">40</option>
+                <option value="45">45</option>
+                <option value="50">50</option>
+                <option value="55">55</option>
+              </select>
+              <span>s</span>
+            </span>
+          </div>
+
+          <div class="field-row">
+            <label for="reps">Number of intervals</label>
+            <span class="time-pair">
+              <select id="reps">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <span>&times;</span>
+            </span>
+          </div>
+
+          <div class="field-row">
+            <label for="cooldownMin">Cool down</label>
+            <span class="time-pair">
+              <select id="cooldownMin">
+                <option value="0">0</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+              <span>m</span>
+              <select id="cooldownSec">
+                <option value="0" selected>0</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+                <option value="20">20</option>
+                <option value="25">25</option>
+                <option value="30">30</option>
+                <option value="35">35</option>
+                <option value="40">40</option>
+                <option value="45">45</option>
+                <option value="50">50</option>
+                <option value="55">55</option>
+              </select>
+              <span>s</span>
+            </span>
+          </div>
+        </div>
+      </fieldset>
+
+      <!-- Audio Cues -->
+      <fieldset>
+        <legend>Audio Cues (Web Audio API)</legend>
+        <div class="form-grid">
+          <div class="range-row">
+            <div class="range-header">
+              <label for="volume">Cue volume</label>
+              <output id="volumeOut" for="volume">90%</output>
+            </div>
+            <input id="volume" type="range" min="0" max="100" step="5" value="90" />
+          </div>
+
+          <div class="check-row">
+            <input id="stagingCues" type="checkbox" checked />
+            <label for="stagingCues">
+              Drag-race 3-2-1 countdown before each interval
+              <span class="hint">Three staging pips, then a high launch tone to start. Low brass horn to end.</span>
+            </label>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" id="testStartBtn" class="compact">Test Start (Drag Race)</button>
+            <button type="button" id="testEndBtn" class="compact">Test End (Brass Low)</button>
+            <button type="button" id="testCooldownBtn" class="compact">Test Cool Down</button>
+          </div>
+        </div>
+      </fieldset>
+
+      <!-- Stretch Goals: GPS Voice & Variometer -->
+      <fieldset>
+        <legend>GPS, Voice &amp; Variometer</legend>
+        <div class="form-grid">
+          <div class="check-row">
+            <input id="announceMeters" type="checkbox" />
+            <label for="announceMeters">
+              Announce meters ran at end of each interval
+              <span class="hint">Uses GPS + SpeechSynthesis after the brass horn finishes. Requires HTTPS.</span>
+            </label>
+          </div>
+
+          <div class="check-row">
+            <input id="enableVario" type="checkbox" />
+            <label for="enableVario">
+              Pace variometer during intervals
+              <span class="hint">Faster, higher beeps while accelerating; slower, lower beeps while decelerating; silent when steady.</span>
+            </label>
+          </div>
+
+          <div class="field-row field-row-select">
+            <label for="varioSource">Sensor source</label>
+            <select id="varioSource">
+              <option value="gps">GPS speed (outdoor)</option>
+              <option value="motion">Accelerometer (experimental)</option>
+            </select>
+          </div>
+
+          <div class="range-row">
+            <div class="range-header">
+              <label for="varioSensitivity">Variometer sensitivity</label>
+              <output id="varioSensOut" for="varioSensitivity">5 / 10 (deadzone 0.20 m/s&sup2;)</output>
+            </div>
+            <input id="varioSensitivity" type="range" min="1" max="10" step="1" value="5" />
+          </div>
+
+          <div class="btn-row">
+            <button type="button" id="testVoiceBtn" class="compact">Test Voice (&ldquo;250 meters&rdquo;)</button>
+            <button type="button" id="toggleSimBtn" class="compact">Test Variometer Slider</button>
+          </div>
+
+          <div class="sim-box" id="varioSimBox" hidden>
+            <div class="range-row">
+              <div class="range-header">
+                <label for="simAccel">Simulated acceleration</label>
+                <output id="simAccelOut" for="simAccel">0.00 m/s&sup2; (steady)</output>
+              </div>
+              <input id="simAccel" type="range" min="-1.5" max="1.5" step="0.05" value="0" />
+            </div>
+            <span class="hint">Drag right to hear accelerating pings, left for decelerating tones. Close when done.</span>
+          </div>
+        </div>
+      </fieldset>
+    </form>
+
+    <!-- Interval Splits Log -->
+    <fieldset id="splitsFieldset" hidden>
+      <legend>Completed Interval Splits</legend>
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th class="num">Time</th>
+            <th class="num">Dist (m)</th>
+            <th class="num">Pace (/km)</th>
+          </tr>
+        </thead>
+        <tbody id="splitsBody"></tbody>
+      </table>
+      <div class="btn-row">
+        <button type="button" id="copyCsvBtn" class="compact">Copy CSV</button>
+        <button type="button" id="clearSplitsBtn" class="compact">Clear Splits</button>
+      </div>
+    </fieldset>
+
+    <!-- Notes on Spotify Mixing & HTTPS -->
+     <!--
+    <details>
+      <summary>Spotify audio mixing, GPS &amp; hosting notes</summary>
+      <ul>
+        <li><strong>Overlapping Spotify:</strong> All cues use the native Web Audio API (no <code>&lt;audio&gt;</code> element hijacking) and request <code>navigator.audioSession.type = "ambient"</code> when supported (iOS Safari 17+) so sounds mix over music without pausing Spotify.</li>
+        <li><strong>iPhone silent switch:</strong> With <code>ambient</code> audio session, turn off the side Ring/Silent switch to hear cues over Spotify. Test both start and end cues with Spotify playing before running.</li>
+        <li><strong>Voice announcement ducking:</strong> <code>speechSynthesis</code> may briefly dip Spotify volume so you can hear the meter count, then restore it automatically.</li>
+        <li><strong>HTTPS required:</strong> Geolocation (distance &amp; GPS variometer) and Screen Wake Lock require serving this file over <code>https://</code> (or <code>localhost</code>). The core timer and audio cues work even offline.</li>
+        <li><strong>Flat file:</strong> This entire app (HTML, CSS, JS, Web Audio synth, icon) lives in one self-contained <code>index.html</code> file with zero external dependencies.</li>
+      </ul>
+    </details>
+    -->
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const STORAGE_KEY = "interval_run_timer_v1";
+
+      const DEFAULTS = {
+        warmupMin: 5,
+        warmupSec: 0,
+        intervalMin: 1,
+        intervalSec: 0,
+        restMin: 1,
+        restSec: 0,
+        reps: 10,
+        cooldownMin: 5,
+        cooldownSec: 0,
+        restAfterLast: false,
+        volume: 90,
+        stagingCues: true,
+        announceMeters: false,
+        enableVario: false,
+        varioSource: "gps",
+        varioSensitivity: 5
+      };
+
+      // DOM helpers
+      const $ = (id) => document.getElementById(id);
+
+      const el = {
+        totalSummary: $("totalSummary"),
+        timerPanel: $("timerPanel"),
+        phaseLabel: $("phaseLabel"),
+        repLabel: $("repLabel"),
+        clockDisplay: $("clockDisplay"),
+        nextLine: $("nextLine"),
+        phaseProgress: $("phaseProgress"),
+        elapsedTotal: $("elapsedTotal"),
+        remainingTotal: $("remainingTotal"),
+        startPauseBtn: $("startPauseBtn"),
+        skipBtn: $("skipBtn"),
+        resetBtn: $("resetBtn"),
+        audioStatus: $("audioStatus"),
+        wakeStatus: $("wakeStatus"),
+        gpsStatus: $("gpsStatus"),
+        telemetryBox: $("telemetryBox"),
+        distValue: $("distValue"),
+        speedValue: $("speedValue"),
+        accelValue: $("accelValue"),
+        varioFill: $("varioFill"),
+        sensorError: $("sensorError"),
+        workoutFieldset: $("workoutFieldset"),
+        warmupMin: $("warmupMin"),
+        warmupSec: $("warmupSec"),
+        intervalMin: $("intervalMin"),
+        intervalSec: $("intervalSec"),
+        restMin: $("restMin"),
+        restSec: $("restSec"),
+        reps: $("reps"),
+        cooldownMin: $("cooldownMin"),
+        cooldownSec: $("cooldownSec"),
+        volume: $("volume"),
+        volumeOut: $("volumeOut"),
+        stagingCues: $("stagingCues"),
+        testStartBtn: $("testStartBtn"),
+        testEndBtn: $("testEndBtn"),
+        testCooldownBtn: $("testCooldownBtn"),
+        announceMeters: $("announceMeters"),
+        enableVario: $("enableVario"),
+        varioSource: $("varioSource"),
+        varioSensitivity: $("varioSensitivity"),
+        varioSensOut: $("varioSensOut"),
+        testVoiceBtn: $("testVoiceBtn"),
+        toggleSimBtn: $("toggleSimBtn"),
+        varioSimBox: $("varioSimBox"),
+        simAccel: $("simAccel"),
+        simAccelOut: $("simAccelOut"),
+        splitsFieldset: $("splitsFieldset"),
+        splitsBody: $("splitsBody"),
+        copyCsvBtn: $("copyCsvBtn"),
+        clearSplitsBtn: $("clearSplitsBtn")
+      };
+
+      // --- State ---
+      let audioCtx = null;
+      let masterGain = null;
+      let compressor = null;
+      let wakeLockSentinel = null;
+
+      let state = "idle"; // idle | running | paused | done
+      let phases = [];
+      let phaseIndex = 0;
+      let phaseEndTs = 0;
+      let remainingMs = 0;
+      let timerHandle = null;
+      let lastStagingSecond = null;
+      let totalWorkoutSec = 0;
+      let workoutElapsedBeforePhaseSec = 0;
+      let splits = [];
+
+      // GPS & Sensor State
+      let geoWatchId = null;
+      let lastGeoFix = null;
+      let intervalDistanceM = 0;
+      let intervalHadFix = false;
+      let smoothedSpeedMps = null;
+      let prevSpeedSample = null; // { v, t }
+      let smoothedAccel = 0;
+      let motionListenerActive = false;
+      let motionBaseline = null;
+      let lastMotionTs = 0;
+      let lastMotionEnergy = 0;
+
+      // Variometer Loop
+      let varioTimeout = null;
+      let simActive = false;
+      let currentDisplayAccel = 0;
+
+      // --- Utility ---
+      function clamp(val, min, max) {
+        return Math.min(max, Math.max(min, val));
+      }
+
+      function safeInt(input, min, max, fallback) {
+        const n = parseInt(input.value, 10);
+        if (!Number.isFinite(n)) return fallback;
+        return clamp(n, min, max);
+      }
+
+      function formatClock(sec) {
+        const s = Math.max(0, Math.ceil(sec));
+        const hrs = Math.floor(s / 3600);
+        const mins = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        const mm = String(mins).padStart(2, "0");
+        const ss = String(rem).padStart(2, "0");
+        return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+      }
+
+      function formatCompact(sec) {
+        const s = Math.max(0, Math.round(sec));
+        const mins = Math.floor(s / 60);
+        const rem = s % 60;
+        return `${mins}:${String(rem).padStart(2, "0")}`;
+      }
+
+      function formatPacePerKm(distanceM, durationSec) {
+        if (!distanceM || distanceM < 10 || !durationSec) return "--";
+        const paceSec = durationSec / (distanceM / 1000);
+        if (!Number.isFinite(paceSec) || paceSec > 1800) return "--";
+        const m = Math.floor(paceSec / 60);
+        const s = Math.round(paceSec % 60);
+        return s === 60 ? `${m + 1}:00` : `${m}:${String(s).padStart(2, "0")}`;
+      }
+
+      function haversineM(lat1, lon1, lat2, lon2) {
+        const R = 6371000;
+        const toRad = Math.PI / 180;
+        const dLat = (lat2 - lat1) * toRad;
+        const dLon = (lon2 - lon1) * toRad;
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+          Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+
+      function getConfig() {
+        const warmupSec = safeInt(el.warmupMin, 0, 120, 5) * 60 + safeInt(el.warmupSec, 0, 59, 0);
+        const intervalSec = Math.max(1, safeInt(el.intervalMin, 0, 120, 1) * 60 + safeInt(el.intervalSec, 0, 59, 0));
+        const restSec = safeInt(el.restMin, 0, 120, 1) * 60 + safeInt(el.restSec, 0, 59, 0);
+        const reps = safeInt(el.reps, 1, 100, 10);
+        const cooldownSec = safeInt(el.cooldownMin, 0, 120, 5) * 60 + safeInt(el.cooldownSec, 0, 59, 0);
+        return {
+          warmupSec,
+          intervalSec,
+          restSec,
+          reps,
+          cooldownSec,
+          volume: safeInt(el.volume, 0, 100, 90),
+          stagingCues: el.stagingCues.checked,
+          announceMeters: el.announceMeters.checked,
+          enableVario: el.enableVario.checked,
+          varioSource: el.varioSource.value,
+          varioSensitivity: safeInt(el.varioSensitivity, 1, 10, 5)
+        };
+      }
+
+      function saveSettings() {
+        try {
+          const data = {
+            warmupMin: safeInt(el.warmupMin, 0, 120, 5),
+            warmupSec: safeInt(el.warmupSec, 0, 59, 0),
+            intervalMin: safeInt(el.intervalMin, 0, 120, 1),
+            intervalSec: safeInt(el.intervalSec, 0, 59, 0),
+            restMin: safeInt(el.restMin, 0, 120, 1),
+            restSec: safeInt(el.restSec, 0, 59, 0),
+            reps: safeInt(el.reps, 1, 100, 10),
+            cooldownMin: safeInt(el.cooldownMin, 0, 120, 5),
+            cooldownSec: safeInt(el.cooldownSec, 0, 59, 0),
+            volume: safeInt(el.volume, 0, 100, 90),
+            stagingCues: el.stagingCues.checked,
+            announceMeters: el.announceMeters.checked,
+            enableVario: el.enableVario.checked,
+            varioSource: el.varioSource.value,
+            varioSensitivity: safeInt(el.varioSensitivity, 1, 10, 5)
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        } catch (_) {}
+      }
+
+      function loadSettings() {
+        let data = DEFAULTS;
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) data = { ...DEFAULTS, ...JSON.parse(raw) };
+        } catch (_) {}
+        el.warmupMin.value = data.warmupMin;
+        el.warmupSec.value = data.warmupSec;
+        el.intervalMin.value = data.intervalMin;
+        el.intervalSec.value = data.intervalSec;
+        el.restMin.value = data.restMin;
+        el.restSec.value = data.restSec;
+        el.reps.value = data.reps;
+        el.cooldownMin.value = data.cooldownMin;
+        el.cooldownSec.value = data.cooldownSec;
+        el.volume.value = data.volume;
+        el.stagingCues.checked = !!data.stagingCues;
+        el.announceMeters.checked = !!data.announceMeters;
+        el.enableVario.checked = !!data.enableVario;
+        el.varioSource.value = data.varioSource === "motion" ? "motion" : "gps";
+        el.varioSensitivity.value = clamp(Number(data.varioSensitivity) || 5, 1, 10);
+      }
+
+      // --- Sensitivity Math ---
+      function getVarioParams() {
+        const sens = safeInt(el.varioSensitivity, 1, 10, 5);
+        // sens 1 -> deadzone 0.44 m/s^2; sens 5 -> 0.20; sens 10 -> 0.06
+        const deadzone = Number((0.49 - sens * 0.045).toFixed(2));
+        const clampedDeadzone = Math.max(0.05, deadzone);
+        const fullScale = 1.6 / (0.45 + sens * 0.12);
+        return { sens, deadzone: clampedDeadzone, fullScale };
+      }
+
+      function updateControlOutputs() {
+        el.volumeOut.textContent = `${el.volume.value}%`;
+        if (masterGain && audioCtx) {
+          masterGain.gain.setTargetAtTime(Number(el.volume.value) / 100, audioCtx.currentTime, 0.02);
+        }
+        const { sens, deadzone } = getVarioParams();
+        el.varioSensOut.textContent = `${sens} / 10 (deadzone ${deadzone.toFixed(2)} m/s²)`;
+        updatePreviewSummary();
+      }
+
+      // --- Phase Builder ---
+      function buildPhases(cfg) {
+        const list = [];
+        if (cfg.warmupSec > 0) {
+          list.push({ type: "warmup", label: "Warm Up", durationSec: cfg.warmupSec, rep: 0, totalReps: cfg.reps });
+        } else if (cfg.stagingCues) {
+          list.push({ type: "countdown", label: "Get Set", durationSec: 3, rep: 0, totalReps: cfg.reps });
+        }
+
+        for (let i = 1; i <= cfg.reps; i++) {
+          list.push({
+            type: "interval",
+            label: "Interval",
+            durationSec: cfg.intervalSec,
+            rep: i,
+            totalReps: cfg.reps
+          });
+          const addRest = cfg.restSec > 0 && (i < cfg.reps || cfg.restAfterLast);
+          if (addRest) {
+            list.push({
+              type: "rest",
+              label: "Recovery",
+              durationSec: cfg.restSec,
+              rep: i,
+              totalReps: cfg.reps
+            });
+          }
+        }
+
+        if (cfg.cooldownSec > 0) {
+          list.push({ type: "cooldown", label: "Cool Down", durationSec: cfg.cooldownSec, rep: cfg.reps, totalReps: cfg.reps });
+        }
+        return list;
+      }
+
+      function updatePreviewSummary() {
+        const cfg = getConfig();
+        const planned = buildPhases(cfg);
+        const total = planned.reduce((sum, p) => sum + p.durationSec, 0);
+        el.totalSummary.textContent = `Total ${formatCompact(total)}`;
+        if (state === "idle") {
+          const first = planned[0];
+          el.clockDisplay.textContent = formatClock(first ? first.durationSec : 0);
+          el.repLabel.textContent = `0 / ${cfg.reps}`;
+          el.remainingTotal.textContent = `Left ${formatCompact(total)}`;
+          const restCount = cfg.restAfterLast ? cfg.reps : Math.max(0, cfg.reps - 1);
+          const parts = [];
+          if (cfg.warmupSec > 0) parts.push(`Warm ${formatCompact(cfg.warmupSec)}`);
+          parts.push(`${cfg.reps}×${formatCompact(cfg.intervalSec)}`);
+          if (restCount > 0 && cfg.restSec > 0) parts.push(`${restCount}×${formatCompact(cfg.restSec)} rest`);
+          if (cfg.cooldownSec > 0) parts.push(`Cool ${formatCompact(cfg.cooldownSec)}`);
+          el.nextLine.textContent = parts.join(" · ");
+        }
+      }
+
+      // --- Web Audio API (Spotify-friendly mixing) ---
+      function configureAudioSession() {
+        if ("audioSession" in navigator) {
+          try {
+            // Mixes Web Audio with background music (e.g. Spotify) on iOS Safari 17+
+            navigator.audioSession.type = "ambient";
+          } catch (_) {}
+        }
+      }
+
+      function ensureAudio() {
+        configureAudioSession();
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          el.audioStatus.textContent = "Unsupported";
+          return null;
+        }
+        if (!audioCtx) {
+          audioCtx = new AudioCtx({ latencyHint: "interactive" });
+          compressor = audioCtx.createDynamicsCompressor();
+          compressor.threshold.value = -10;
+          compressor.knee.value = 12;
+          compressor.ratio.value = 6;
+          compressor.attack.value = 0.005;
+          compressor.release.value = 0.08;
+
+          masterGain = audioCtx.createGain();
+          masterGain.gain.value = Number(el.volume.value) / 100;
+
+          masterGain.connect(compressor);
+          compressor.connect(audioCtx.destination);
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        el.audioStatus.textContent = "Ambient mix ready";
+        return audioCtx;
+      }
+
+      // Drag-race staging pip (amber Christmas tree bulb)
+      function playStagingBeep(step = 3) {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime + 0.01;
+        const freq = step === 1 ? 740 : 620;
+
+        const osc = ctx.createOscillator();
+        const over = ctx.createOscillator();
+        const gain = ctx.createGain();
+
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, now);
+        over.type = "square";
+        over.frequency.setValueAtTime(freq * 2, now);
+
+        const overGain = ctx.createGain();
+        overGain.gain.value = 0.08;
+
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.45, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+        osc.connect(gain);
+        over.connect(overGain);
+        overGain.connect(gain);
+        gain.connect(masterGain);
+
+        osc.start(now);
+        over.start(now);
+        osc.stop(now + 0.15);
+        over.stop(now + 0.15);
+      }
+
+      // High drag-race green-light launch tone
+      function playStartCue() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime + 0.01;
+
+        const freqs = [1046.5, 1567.98]; // C6 + bright fifth G6
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(1450, now);
+        filter.Q.setValueAtTime(1.1, now);
+
+        const bus = ctx.createGain();
+        bus.gain.setValueAtTime(0.0001, now);
+        bus.gain.linearRampToValueAtTime(0.75, now + 0.012);
+        bus.gain.setValueAtTime(0.68, now + 0.18);
+        bus.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+
+        filter.connect(bus);
+        bus.connect(masterGain);
+
+        freqs.forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          osc.type = idx === 0 ? "sawtooth" : "triangle";
+          // Slight launch pitch kick
+          osc.frequency.setValueAtTime(f * 1.03, now);
+          osc.frequency.exponentialRampToValueAtTime(f, now + 0.055);
+          osc.connect(filter);
+          osc.start(now);
+          osc.stop(now + 0.49);
+        });
+
+        // Crisp high harmonic sheen
+        const ping = ctx.createOscillator();
+        const pingGain = ctx.createGain();
+        ping.type = "sine";
+        ping.frequency.setValueAtTime(2093, now);
+        pingGain.gain.setValueAtTime(0.0001, now);
+        pingGain.gain.linearRampToValueAtTime(0.22, now + 0.006);
+        pingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+        ping.connect(pingGain);
+        pingGain.connect(masterGain);
+        ping.start(now);
+        ping.stop(now + 0.25);
+      }
+
+      // Low brassy end-of-interval horn (simple, unmistakable)
+      function playEndCue() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime + 0.01;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.Q.setValueAtTime(2.0, now);
+        filter.frequency.setValueAtTime(240, now);
+        filter.frequency.exponentialRampToValueAtTime(1180, now + 0.065);
+        filter.frequency.exponentialRampToValueAtTime(460, now + 0.56);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(0.8, now + 0.028);
+        gain.gain.setValueAtTime(0.66, now + 0.28);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+
+        filter.connect(gain);
+        gain.connect(masterGain);
+
+        // Detuned low sawtooth brass pair (C3) + sub triangle + subtle fifth
+        const voices = [
+          { type: "sawtooth", freq: 130.81, detune: -5, level: 0.48 },
+          { type: "sawtooth", freq: 130.81, detune: 5, level: 0.48 },
+          { type: "triangle", freq: 130.81, detune: 0, level: 0.4 },
+          { type: "sawtooth", freq: 196.0, detune: 0, level: 0.2 }
+        ];
+
+        voices.forEach((v) => {
+          const osc = ctx.createOscillator();
+          const vGain = ctx.createGain();
+          osc.type = v.type;
+          osc.frequency.setValueAtTime(v.freq, now);
+          osc.detune.setValueAtTime(v.detune, now);
+          vGain.gain.value = v.level;
+          osc.connect(vGain);
+          vGain.connect(filter);
+          osc.start(now);
+          osc.stop(now + 0.65);
+        });
+      }
+
+      function playCooldownCue() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const notes = [392.0, 293.66]; // G4 -> D4
+        notes.forEach((freq, i) => {
+          const start = ctx.currentTime + 0.01 + i * 0.2;
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(freq, start);
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.linearRampToValueAtTime(0.42, start + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0001, start + 0.38);
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(start);
+          osc.stop(start + 0.4);
+        });
+      }
+
+      function playWorkoutCompleteCue() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const notes = [261.63, 329.63, 392.0, 523.25];
+        notes.forEach((freq, i) => {
+          const start = ctx.currentTime + 0.02 + i * 0.14;
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(freq, start);
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.linearRampToValueAtTime(0.45, start + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(start);
+          osc.stop(start + 0.44);
+        });
+      }
+
+      function playVarioTone(freq, durationMs, level = 0.28, wave = "triangle") {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime + 0.005;
+        const dur = durationMs / 1000;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = wave;
+        osc.frequency.setValueAtTime(freq, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(level, now + 0.008);
+        g.gain.setValueAtTime(level * 0.85, now + Math.max(0.012, dur * 0.65));
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+      }
+
+      function speakText(text) {
+        if (!("speechSynthesis" in window)) return;
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(text);
+          u.lang = "en-US";
+          u.rate = 1.05;
+          u.volume = clamp(Number(el.volume.value) / 100, 0.2, 1);
+          window.speechSynthesis.speak(u);
+        } catch (_) {}
+      }
+
+      // --- Screen Wake Lock ---
+      async function requestWakeLock() {
+        if (!("wakeLock" in navigator)) {
+          el.wakeStatus.textContent = "Unsupported";
+          return;
+        }
+        try {
+          wakeLockSentinel = await navigator.wakeLock.request("screen");
+          el.wakeStatus.textContent = "On";
+          wakeLockSentinel.addEventListener("release", () => {
+            el.wakeStatus.textContent = state === "running" ? "Paused" : "Off";
+          });
+        } catch (_) {
+          el.wakeStatus.textContent = "Unavailable";
+        }
+      }
+
+      async function releaseWakeLock() {
+        if (wakeLockSentinel) {
+          try { await wakeLockSentinel.release(); } catch (_) {}
+          wakeLockSentinel = null;
+        }
+        if ("wakeLock" in navigator) {
+          el.wakeStatus.textContent = "Off";
+        }
+      }
+
+      // --- Sensors (GPS & Optional Accelerometer) ---
+      function setSensorError(msg) {
+        if (!msg) {
+          el.sensorError.hidden = true;
+          el.sensorError.textContent = "";
+        } else {
+          el.sensorError.hidden = false;
+          el.sensorError.textContent = msg;
+        }
+      }
+
+      function needsGps() {
+        const cfg = getConfig();
+        return cfg.announceMeters || (cfg.enableVario && cfg.varioSource === "gps");
+      }
+
+      function needsMotion() {
+        const cfg = getConfig();
+        return cfg.enableVario && cfg.varioSource === "motion";
+      }
+
+      function resetIntervalTelemetry() {
+        intervalDistanceM = 0;
+        intervalHadFix = false;
+        smoothedSpeedMps = null;
+        prevSpeedSample = null;
+        smoothedAccel = 0;
+        lastGeoFix = null;
+        el.distValue.textContent = "0 m";
+        el.speedValue.textContent = "--";
+        el.accelValue.textContent = "0.00";
+        updateVarioBar(0);
+      }
+
+      function startGps() {
+        if (geoWatchId !== null) return;
+        if (!("geolocation" in navigator)) {
+          el.gpsStatus.textContent = "Unsupported";
+          setSensorError("Geolocation is not supported in this browser.");
+          return;
+        }
+        el.gpsStatus.textContent = "Acquiring…";
+        setSensorError("");
+        geoWatchId = navigator.geolocation.watchPosition(
+          onGeoPosition,
+          onGeoError,
+          { enableHighAccuracy: true, maximumAge: 1000, timeout: 12000 }
+        );
+      }
+
+      function stopGps() {
+        if (geoWatchId !== null) {
+          navigator.geolocation.clearWatch(geoWatchId);
+          geoWatchId = null;
+        }
+        el.gpsStatus.textContent = "Off";
+      }
+
+      function onGeoError(err) {
+        el.gpsStatus.textContent = "Error";
+        setSensorError(`GPS: ${err.message} (requires HTTPS & location permission)`);
+      }
+
+      function onGeoPosition(pos) {
+        const { latitude, longitude, accuracy, speed } = pos.coords;
+        const ts = pos.timestamp || Date.now();
+        el.gpsStatus.textContent = `±${Math.round(accuracy)}m`;
+
+        // Filter poor fixes
+        if (!Number.isFinite(accuracy) || accuracy > 28) return;
+
+        const currentPhase = phases[phaseIndex];
+        const inInterval = state === "running" && currentPhase && currentPhase.type === "interval";
+        if (!inInterval) {
+          lastGeoFix = { lat: latitude, lon: longitude, ts, accuracy };
+          return;
+        }
+
+        intervalHadFix = true;
+        let measuredSpeed = null;
+
+        if (lastGeoFix) {
+          const dt = (ts - lastGeoFix.ts) / 1000;
+          if (dt > 0.25 && dt < 15) {
+            const dist = haversineM(lastGeoFix.lat, lastGeoFix.lon, latitude, longitude);
+            const impliedSpeed = dist / dt;
+            // Reject impossible GPS spikes (> 12 m/s ~ 1:23/km)
+            if (impliedSpeed <= 12) {
+              if (dist >= 1.5 || (Number.isFinite(speed) && speed > 0.6)) {
+                intervalDistanceM += dist;
+              }
+              measuredSpeed = impliedSpeed;
+            }
+          }
+        }
+
+        lastGeoFix = { lat: latitude, lon: longitude, ts, accuracy };
+
+        // Prefer native Doppler speed when available and sensible
+        const vRaw = (Number.isFinite(speed) && speed >= 0 && speed <= 12) ? speed : measuredSpeed;
+        if (vRaw !== null) {
+          smoothedSpeedMps = smoothedSpeedMps === null ? vRaw : (smoothedSpeedMps * 0.55 + vRaw * 0.45);
+          if (prevSpeedSample) {
+            const dt = (ts - prevSpeedSample.t) / 1000;
+            if (dt >= 0.4 && dt <= 6) {
+              const rawAccel = clamp((smoothedSpeedMps - prevSpeedSample.v) / dt, -2.5, 2.5);
+              smoothedAccel = smoothedAccel * 0.5 + rawAccel * 0.5;
+            }
+          }
+          prevSpeedSample = { v: smoothedSpeedMps, t: ts };
+        }
+
+        el.distValue.textContent = `${Math.round(intervalDistanceM)} m`;
+        if (smoothedSpeedMps !== null && smoothedSpeedMps > 0.4) {
+          const pace = formatPacePerKm(smoothedSpeedMps * 10, 10);
+          el.speedValue.textContent = `${pace}/km`;
+        } else {
+          el.speedValue.textContent = "0.0 m/s";
+        }
+        if (el.varioSource.value === "gps") {
+          currentDisplayAccel = smoothedAccel;
+          el.accelValue.textContent = `${smoothedAccel >= 0 ? "+" : ""}${smoothedAccel.toFixed(2)}`;
+          updateVarioBar(smoothedAccel);
+        }
+      }
+
+      function onDeviceMotion(e) {
+        const currentPhase = phases[phaseIndex];
+        if (state !== "running" || !currentPhase || currentPhase.type !== "interval") return;
+        const acc = e.acceleration;
+        if (!acc || acc.x === null) return;
+        const now = performance.now();
+        const mag = Math.sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
+        // Smooth stride energy envelope to approximate surge/slowdown trend
+        lastMotionEnergy = lastMotionEnergy * 0.92 + mag * 0.08;
+        if (motionBaseline === null) {
+          motionBaseline = lastMotionEnergy;
+          lastMotionTs = now;
+          return;
+        }
+        const dt = (now - lastMotionTs) / 1000;
+        if (dt < 0.25) return;
+        lastMotionTs = now;
+        const delta = (lastMotionEnergy - motionBaseline) * 0.32;
+        motionBaseline = motionBaseline * 0.985 + lastMotionEnergy * 0.015;
+        smoothedAccel = clamp(smoothedAccel * 0.55 + delta * 0.45, -1.8, 1.8);
+        currentDisplayAccel = smoothedAccel;
+        el.accelValue.textContent = `${smoothedAccel >= 0 ? "+" : ""}${smoothedAccel.toFixed(2)}`;
+        updateVarioBar(smoothedAccel);
+      }
+
+      async function startMotion() {
+        if (motionListenerActive) return;
+        if (typeof DeviceMotionEvent === "undefined") {
+          setSensorError("DeviceMotion API not supported on this device.");
+          return;
+        }
+        if (typeof DeviceMotionEvent.requestPermission === "function") {
+          try {
+            const res = await DeviceMotionEvent.requestPermission();
+            if (res !== "granted") {
+              setSensorError("Motion permission denied.");
+              return;
+            }
+          } catch (_) {
+            setSensorError("Motion permission failed.");
+            return;
+          }
+        }
+        window.addEventListener("devicemotion", onDeviceMotion);
+        motionListenerActive = true;
+        motionBaseline = null;
+        lastMotionEnergy = 0;
+        setSensorError("");
+      }
+
+      function stopMotion() {
+        if (motionListenerActive) {
+          window.removeEventListener("devicemotion", onDeviceMotion);
+          motionListenerActive = false;
+        }
+      }
+
+      function updateTelemetryVisibility() {
+        const cfg = getConfig();
+        const show = simActive || cfg.announceMeters || cfg.enableVario;
+        el.telemetryBox.hidden = !show;
+      }
+
+      function updateVarioBar(accel) {
+        const { deadzone } = getVarioParams();
+        const maxRange = 1.5;
+        const pct = clamp(Math.abs(accel) / maxRange, 0, 1) * 50;
+        if (Math.abs(accel) <= deadzone) {
+          el.varioFill.style.left = "50%";
+          el.varioFill.style.width = "0%";
+        } else if (accel > 0) {
+          el.varioFill.style.left = "50%";
+          el.varioFill.style.width = `${pct}%`;
+          el.varioFill.style.background = "var(--phase-interval)";
+        } else {
+          el.varioFill.style.left = `${50 - pct}%`;
+          el.varioFill.style.width = `${pct}%`;
+          el.varioFill.style.background = "var(--phase-rest)";
+        }
+      }
+
+      // --- Variometer Scheduler ---
+      function stopVarioLoop() {
+        if (varioTimeout !== null) {
+          clearTimeout(varioTimeout);
+          varioTimeout = null;
+        }
+      }
+
+      function startVarioLoop() {
+        stopVarioLoop();
+        const step = () => {
+          const currentPhase = phases[phaseIndex];
+          const liveVario =
+            state === "running" &&
+            el.enableVario.checked &&
+            currentPhase &&
+            currentPhase.type === "interval";
+
+          if (!simActive && !liveVario) {
+            varioTimeout = null;
+            return;
+          }
+
+          const accel = simActive ? parseFloat(el.simAccel.value) : currentDisplayAccel;
+          const { deadzone, fullScale } = getVarioParams();
+
+          let delayMs = 220;
+          if (accel > deadzone) {
+            // Accelerating -> higher pitch, faster chirp cadence
+            const norm = clamp((accel - deadzone) / fullScale, 0, 1);
+            const freq = 620 + norm * 560;
+            delayMs = Math.round(560 - norm * 400);
+            playVarioTone(freq, 68, 0.25 + norm * 0.14, "triangle");
+          } else if (accel < -deadzone) {
+            // Decelerating -> lower pitch, slower pulse cadence
+            const norm = clamp((-accel - deadzone) / fullScale, 0, 1);
+            const freq = 340 - norm * 150;
+            delayMs = Math.round(720 + norm * 680);
+            playVarioTone(freq, 145, 0.26 + norm * 0.12, "sine");
+          }
+
+          varioTimeout = setTimeout(step, delayMs);
+        };
+        step();
+      }
+
+      // --- Splits ---
+      function addSplit(rep, durationSec, distanceM, hadFix) {
+        splits.push({ rep, durationSec, distanceM: hadFix ? Math.round(distanceM) : null });
+        renderSplits();
+      }
+
+      function renderSplits() {
+        el.splitsFieldset.hidden = splits.length === 0;
+        el.splitsBody.innerHTML = "";
+        splits.forEach((s) => {
+          const tr = document.createElement("tr");
+          const pace = s.distanceM !== null ? formatPacePerKm(s.distanceM, s.durationSec) : "--";
+          tr.innerHTML = `
+            <td>${s.rep}</td>
+            <td class="num">${formatCompact(s.durationSec)}</td>
+            <td class="num">${s.distanceM !== null ? s.distanceM : "—"}</td>
+            <td class="num">${pace}</td>
+          `;
+          el.splitsBody.appendChild(tr);
+        });
+      }
+
+      // --- Core Timer Engine ---
+      function setInputsLocked(locked) {
+        const inputs = el.workoutFieldset.querySelectorAll("input");
+        inputs.forEach((inp) => { inp.disabled = locked; });
+      }
+
+      function updateUI() {
+        const currentPhase = phases[phaseIndex];
+        if (state === "idle") {
+          el.timerPanel.dataset.phase = "idle";
+          el.phaseLabel.textContent = "Ready";
+          el.phaseProgress.value = 0;
+          el.elapsedTotal.textContent = "Elapsed 0:00";
+          el.startPauseBtn.textContent = "Start";
+          el.skipBtn.disabled = true;
+          el.resetBtn.disabled = true;
+          updatePreviewSummary();
+          return;
+        }
+
+        if (state === "done") {
+          el.timerPanel.dataset.phase = "done";
+          el.phaseLabel.textContent = "Complete";
+          el.clockDisplay.textContent = "00:00";
+          el.phaseProgress.value = 1;
+          el.elapsedTotal.textContent = `Elapsed ${formatCompact(totalWorkoutSec)}`;
+          el.remainingTotal.textContent = "Left 0:00";
+          el.nextLine.textContent = "Workout complete.";
+          el.startPauseBtn.textContent = "Restart";
+          el.skipBtn.disabled = true;
+          el.resetBtn.disabled = false;
+          return;
+        }
+
+        const remSec = Math.max(0, remainingMs / 1000);
+        const phaseElapsed = Math.max(0, currentPhase.durationSec - remSec);
+        const totalElapsed = workoutElapsedBeforePhaseSec + phaseElapsed;
+        const totalLeft = Math.max(0, totalWorkoutSec - totalElapsed);
+
+        el.timerPanel.dataset.phase = currentPhase.type;
+        el.phaseLabel.textContent = state === "paused" ? `${currentPhase.label} (Paused)` : currentPhase.label;
+        el.repLabel.textContent = `${currentPhase.rep} / ${currentPhase.totalReps}`;
+        el.clockDisplay.textContent = formatClock(remSec);
+        el.phaseProgress.value = currentPhase.durationSec > 0 ? clamp(phaseElapsed / currentPhase.durationSec, 0, 1) : 1;
+        el.elapsedTotal.textContent = `Elapsed ${formatCompact(totalElapsed)}`;
+        el.remainingTotal.textContent = `Left ${formatCompact(totalLeft)}`;
+
+        const nextPhase = phases[phaseIndex + 1];
+        if (nextPhase) {
+          el.nextLine.textContent = `Next: ${nextPhase.label} (${formatCompact(nextPhase.durationSec)})`;
+        } else {
+          el.nextLine.textContent = "Final segment";
+        }
+
+        el.startPauseBtn.textContent = state === "running" ? "Pause" : "Resume";
+        el.skipBtn.disabled = false;
+        el.resetBtn.disabled = false;
+      }
+
+      function enterPhase(idx, playTransitionCue = true) {
+        if (idx >= phases.length) {
+          finishWorkout();
+          return;
+        }
+        phaseIndex = idx;
+        workoutElapsedBeforePhaseSec = phases
+          .slice(0, idx)
+          .reduce((sum, p) => sum + p.durationSec, 0);
+
+        const phase = phases[idx];
+        remainingMs = phase.durationSec * 1000;
+        phaseEndTs = Date.now() + remainingMs;
+        lastStagingSecond = null;
+
+        if (phase.type === "interval") {
+          resetIntervalTelemetry();
+          if (playTransitionCue) playStartCue();
+          if (el.enableVario.checked) startVarioLoop();
+        } else {
+          if (!simActive) stopVarioLoop();
+          if (playTransitionCue) {
+            if (phase.type === "cooldown") {
+              playCooldownCue();
+            } else if (phase.type === "warmup" && phase.durationSec > 3) {
+              playStagingBeep(3);
+            }
+          }
+        }
+        updateUI();
+      }
+
+      function handlePhaseComplete() {
+        const finished = phases[phaseIndex];
+        if (finished.type === "interval") {
+          playEndCue();
+          const distM = Math.round(intervalDistanceM);
+          const hadFix = intervalHadFix && needsGps();
+          addSplit(finished.rep, finished.durationSec, intervalDistanceM, hadFix);
+
+          if (el.announceMeters.checked) {
+            const nextType = phases[phaseIndex + 1] ? phases[phaseIndex + 1].type : "done";
+            setTimeout(() => {
+              if (hadFix) {
+                speakText(`${distM} meters`);
+              } else {
+                speakText(nextType === "cooldown" ? "Last interval complete" : "Interval complete");
+              }
+            }, 680);
+          }
+          // Advance without double-playing a start tone over the brass horn
+          if (phaseIndex + 1 >= phases.length) {
+            finishWorkout(false);
+          } else {
+            enterPhase(phaseIndex + 1, false);
+          }
+          return;
+        }
+
+        enterPhase(phaseIndex + 1, true);
+      }
+
+      function tick() {
+        if (state !== "running") return;
+        const now = Date.now();
+        remainingMs = phaseEndTs - now;
+
+        if (remainingMs <= 0) {
+          handlePhaseComplete();
+          return;
+        }
+
+        // Drag-race 3-2-1 staging beeps before an upcoming interval
+        const nextPhase = phases[phaseIndex + 1];
+        const currentPhase = phases[phaseIndex];
+        const leadsToInterval =
+          (nextPhase && nextPhase.type === "interval") ||
+          currentPhase.type === "countdown";
+
+        if (el.stagingCues.checked && leadsToInterval) {
+          const secLeft = Math.ceil(remainingMs / 1000);
+          if (secLeft >= 1 && secLeft <= 3 && secLeft !== lastStagingSecond) {
+            lastStagingSecond = secLeft;
+            playStagingBeep(secLeft);
+          }
+        }
+
+        updateUI();
+      }
+
+      function startWorkout() {
+        ensureAudio();
+        const cfg = getConfig();
+        phases = buildPhases(cfg);
+        totalWorkoutSec = phases.reduce((sum, p) => sum + p.durationSec, 0);
+        if (phases.length === 0) return;
+
+        splits = [];
+        renderSplits();
+        state = "running";
+        setInputsLocked(true);
+        updateTelemetryVisibility();
+
+        if (needsGps()) startGps();
+        if (needsMotion()) startMotion();
+        requestWakeLock();
+
+        enterPhase(0, phases[0].type === "interval");
+        if (timerHandle) clearInterval(timerHandle);
+        timerHandle = setInterval(tick, 100);
+      }
+
+      function pauseWorkout() {
+        if (state !== "running") return;
+        remainingMs = Math.max(0, phaseEndTs - Date.now());
+        state = "paused";
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+        if (!simActive) stopVarioLoop();
+        updateUI();
+      }
+
+      function resumeWorkout() {
+        if (state !== "paused") return;
+        ensureAudio();
+        phaseEndTs = Date.now() + remainingMs;
+        state = "running";
+        requestWakeLock();
+        if (el.enableVario.checked && phases[phaseIndex] && phases[phaseIndex].type === "interval") {
+          startVarioLoop();
+        }
+        if (timerHandle) clearInterval(timerHandle);
+        timerHandle = setInterval(tick, 100);
+        updateUI();
+      }
+
+      function finishWorkout(playFanfare = true) {
+        state = "done";
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+        if (!simActive) stopVarioLoop();
+        stopGps();
+        stopMotion();
+        releaseWakeLock();
+        if (playFanfare) playWorkoutCompleteCue();
+        if (el.announceMeters.checked) {
+          setTimeout(() => speakText("Workout complete"), 900);
+        }
+        updateUI();
+      }
+
+      function resetWorkout() {
+        state = "idle";
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+        if (!simActive) stopVarioLoop();
+        stopGps();
+        stopMotion();
+        releaseWakeLock();
+        setInputsLocked(false);
+        resetIntervalTelemetry();
+        setSensorError("");
+        updateTelemetryVisibility();
+        updateUI();
+      }
+
+      // --- Event Wiring ---
+      el.startPauseBtn.addEventListener("click", () => {
+        if (state === "idle" || state === "done") startWorkout();
+        else if (state === "running") pauseWorkout();
+        else if (state === "paused") resumeWorkout();
+      });
+
+      el.skipBtn.addEventListener("click", () => {
+        if (state !== "running" && state !== "paused") return;
+        ensureAudio();
+        if (phaseIndex + 1 >= phases.length) {
+          finishWorkout(true);
+        } else {
+          enterPhase(phaseIndex + 1, state === "running");
+          if (state === "paused") {
+            remainingMs = phases[phaseIndex].durationSec * 1000;
+            updateUI();
+          }
+        }
+      });
+
+      el.resetBtn.addEventListener("click", resetWorkout);
+
+      // Config persistence & live summary
+      const configInputs = document.querySelectorAll("#configForm input, #configForm select");
+      configInputs.forEach((inp) => {
+        inp.addEventListener("input", () => {
+          updateControlOutputs();
+          updateTelemetryVisibility();
+          saveSettings();
+        });
+        inp.addEventListener("change", () => {
+          updateControlOutputs();
+          updateTelemetryVisibility();
+          saveSettings();
+          if (state === "running") {
+            if (needsGps()) startGps(); else stopGps();
+            if (needsMotion()) startMotion(); else stopMotion();
+            if (el.enableVario.checked && phases[phaseIndex] && phases[phaseIndex].type === "interval") {
+              startVarioLoop();
+            } else if (!simActive) {
+              stopVarioLoop();
+            }
+          }
+        });
+      });
+
+      // Audio test buttons
+      el.testStartBtn.addEventListener("click", () => {
+        ensureAudio();
+        playStagingBeep(3);
+        setTimeout(() => playStagingBeep(2), 550);
+        setTimeout(() => playStagingBeep(1), 1100);
+        setTimeout(() => playStartCue(), 1650);
+      });
+
+      el.testEndBtn.addEventListener("click", () => {
+        ensureAudio();
+        playEndCue();
+      });
+
+      el.testCooldownBtn.addEventListener("click", () => {
+        ensureAudio();
+        playCooldownCue();
+      });
+
+      el.testVoiceBtn.addEventListener("click", () => {
+        ensureAudio();
+        speakText("250 meters");
+      });
+
+      // Variometer simulator
+      el.toggleSimBtn.addEventListener("click", () => {
+        simActive = !simActive;
+        el.varioSimBox.hidden = !simActive;
+        el.toggleSimBtn.textContent = simActive ? "Stop Variometer Test" : "Test Variometer Slider";
+        updateTelemetryVisibility();
+        if (simActive) {
+          ensureAudio();
+          updateSimOutput();
+          startVarioLoop();
+        } else {
+          el.simAccel.value = 0;
+          if (!(state === "running" && el.enableVario.checked)) stopVarioLoop();
+          updateVarioBar(0);
+        }
+      });
+
+      function updateSimOutput() {
+        const a = parseFloat(el.simAccel.value);
+        const { deadzone } = getVarioParams();
+        let label = "steady / silent";
+        if (a > deadzone) label = "accelerating";
+        else if (a < -deadzone) label = "decelerating";
+        el.simAccelOut.textContent = `${a >= 0 ? "+" : ""}${a.toFixed(2)} m/s² (${label})`;
+        el.accelValue.textContent = `${a >= 0 ? "+" : ""}${a.toFixed(2)}`;
+        updateVarioBar(a);
+      }
+
+      el.simAccel.addEventListener("input", updateSimOutput);
+
+      // Splits CSV export
+      el.copyCsvBtn.addEventListener("click", async () => {
+        const lines = ["interval,seconds,meters,pace_per_km"];
+        splits.forEach((s) => {
+          const pace = s.distanceM !== null ? formatPacePerKm(s.distanceM, s.durationSec) : "";
+          lines.push(`${s.rep},${s.durationSec},${s.distanceM ?? ""},${pace}`);
+        });
+        const csv = lines.join("\n");
+        try {
+          await navigator.clipboard.writeText(csv);
+          el.copyCsvBtn.textContent = "Copied!";
+          setTimeout(() => { el.copyCsvBtn.textContent = "Copy CSV"; }, 1400);
+        } catch (_) {
+          el.copyCsvBtn.textContent = "Copy failed";
+          setTimeout(() => { el.copyCsvBtn.textContent = "Copy CSV"; }, 1400);
+        }
+      });
+
+      el.clearSplitsBtn.addEventListener("click", () => {
+        splits = [];
+        renderSplits();
+      });
+
+      // Re-acquire wake lock when returning to foreground during run
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && state === "running") {
+          requestWakeLock();
+          tick();
+        }
+      });
+
+      // Init
+      configureAudioSession();
+      loadSettings();
+      updateControlOutputs();
+      updateTelemetryVisibility();
+      updateUI();
+    })();
+  </script>
+</body>
+</html>
